@@ -7,7 +7,7 @@ mod policy;
 
 pub use keys::{check_public_cert, generate_key};
 pub use login::{
-    issue_challenge, open_challenge, respond, Challenge, GatewayKey, Pending, Response,
-    CHALLENGE_TTL,
+    check_origin, issue_challenge, open_challenge, respond, Challenge, GatewayKey, Pending,
+    Response, CHALLENGE_TTL,
 };
 pub use policy::GatewayPolicy;

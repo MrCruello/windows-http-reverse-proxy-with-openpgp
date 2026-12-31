@@ -39,8 +39,21 @@ struct Waiting {
     since: Instant,
 }
 
+/// A one-time code taking a sign-in session to one application.
+struct AppCode {
+    app: i64,
+    user: i64,
+    session: String,
+    /// Matches a cookie on the application's domain, so only the browser that
+    /// started the visit can finish it.
+    state: String,
+    path: String,
+    since: Instant,
+}
+
 #[derive(Default)]
 struct Memory {
+    app_codes: HashMap<String, AppCode>,
     challenges: HashMap<[u8; 16], Waiting>,
     codes: HashMap<String, (User, Instant)>,
     clients: HashMap<String, (Instant, u32)>,
@@ -202,6 +215,51 @@ impl Auth {
         // Fails if the user was removed since signing in.
         self.store.add_session(&token, user.id, SystemTime::now())?;
         Ok(token)
+    }
+
+    /// For a browser already signed in here. The caller has checked access.
+    pub fn app_code(
+        &self,
+        app: i64,
+        user: i64,
+        session: &str,
+        state: &str,
+        path: &str,
+    ) -> Result<String> {
+        let code = new_token()?;
+        let mut memory = self.memory.lock().expect("lock");
+        memory.app_codes.retain(|_, c| c.since.elapsed() < CODE_TTL);
+        if memory.app_codes.len() >= MAX_PENDING {
+            bail!("too many visits in progress");
+        }
+        let entry = AppCode {
+            app,
+            user,
+            session: session.to_string(),
+            state: state.to_string(),
+            path: path.to_string(),
+            since: Instant::now(),
+        };
+        memory.app_codes.insert(code.clone(), entry);
+        Ok(code)
+    }
+
+    /// Uses up the code. Returns the application session token and the path the
+    /// visitor was after.
+    pub fn redeem_app_code(&self, code: &str, app: i64, state: &str) -> Result<(String, String)> {
+        let entry = self.memory.lock().expect("lock").app_codes.remove(code);
+        let Some(entry) = entry else {
+            bail!("unknown or already used code");
+        };
+        if entry.since.elapsed() >= CODE_TTL || entry.app != app || entry.state != state {
+            bail!("code is not valid here");
+        }
+        if !self.store.has_access(entry.user, app)? {
+            bail!("no access");
+        }
+        let token = new_token()?;
+        self.store.add_app_session(&token, app, &entry.session)?;
+        Ok((token, entry.path))
     }
 
     pub fn start_enrollment(&self, token: &str, cert: &[u8]) -> Result<Vec<u8>> {

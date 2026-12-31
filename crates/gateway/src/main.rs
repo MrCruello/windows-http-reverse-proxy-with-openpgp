@@ -9,7 +9,8 @@ use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use pgp_gateway::auth::{new_token, Auth};
 use pgp_gateway::store::Store;
-use pgp_gateway::web;
+use pgp_gateway::{proxy, web};
+use pgp_gateway_protocol::check_origin;
 use sequoia_openpgp::crypto::Password;
 
 #[derive(Parser)]
@@ -38,7 +39,26 @@ enum Command {
     },
     /// Delete a user and end their sessions.
     Remove { name: String },
-    /// Serve the sign-in port.
+    /// Protect an application. Restart `run` afterwards.
+    AddApp {
+        name: String,
+        /// Public address, such as https://wiki.example.com
+        #[arg(long)]
+        origin: String,
+        /// Loopback address for cloudflared to reach, such as 127.0.0.1:7001
+        #[arg(long)]
+        listen: SocketAddr,
+        /// Where the application listens, such as 127.0.0.1:3000
+        #[arg(long)]
+        upstream: SocketAddr,
+    },
+    /// Stop protecting an application. Restart `run` afterwards.
+    RemoveApp { name: String },
+    /// Let a user into an application.
+    Grant { user: String, app: String },
+    /// Take access away, closing open connections.
+    Revoke { user: String, app: String },
+    /// Serve the sign-in port and every application.
     Run {
         #[arg(long, default_value = "127.0.0.1:7000")]
         listen: SocketAddr,
@@ -74,12 +94,14 @@ async fn main() -> Result<()> {
             &args.data,
             std::os::unix::fs::PermissionsExt::from_mode(0o700),
         )?;
+        let origin = origin.trim_end_matches('/');
+        check_origin(origin)?;
         let store = Store::open(&database)?;
         if store.setting("key")?.is_some() {
             bail!("already set up");
         }
         let password = create_passphrase(&args.data)?;
-        let fingerprint = Auth::setup(&store, origin.trim_end_matches('/'), &password)?;
+        let fingerprint = Auth::setup(&store, origin, &password)?;
         println!("Gateway key fingerprint (users confirm this when they enroll):");
         println!("{fingerprint}");
         return Ok(());
@@ -102,12 +124,45 @@ async fn main() -> Result<()> {
             }
             store.audit("removed", &name)?;
         }
+        Command::AddApp {
+            name,
+            origin,
+            listen,
+            upstream,
+        } => {
+            let origin = origin.trim_end_matches('/');
+            check_origin(origin)?;
+            store.add_app(&name, origin, listen, upstream)?;
+            store.audit("app-added", &name)?;
+        }
+        Command::RemoveApp { name } => {
+            if !store.remove_app(&name)? {
+                bail!("no application named {name}");
+            }
+            store.audit("app-removed", &name)?;
+        }
+        Command::Grant { user, app } => {
+            store.grant(&user, &app)?;
+            store.audit("granted", &format!("{user} {app}"))?;
+        }
+        Command::Revoke { user, app } => {
+            if !store.revoke(&user, &app)? {
+                bail!("{user} has no access to {app}");
+            }
+            store.audit("revoked", &format!("{user} {app}"))?;
+        }
         Command::Run { listen } => {
             let passphrase = fs::read_to_string(passphrase_file(&args.data))
                 .context("cannot read the key passphrase")?;
             let auth = Arc::new(Auth::load(store, &Password::from(passphrase))?);
             let listener = web::bind(listen).await?;
             println!("sign-in for {} on {listen}", auth.origin);
+            // Bind every port before serving, so a clash is reported at once.
+            for app in auth.store.apps()? {
+                let listener = web::bind(app.listen).await?;
+                println!("{} on {} to {}", app.origin, app.listen, app.upstream);
+                tokio::spawn(proxy::serve(auth.clone(), app, listener));
+            }
             tokio::select! {
                 result = web::serve(auth, listener) => result?,
                 _ = tokio::signal::ctrl_c() => {}

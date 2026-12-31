@@ -2,9 +2,9 @@
 
 A reverse proxy for Windows where users sign in with OpenPGP v6 post-quantum keys. Design: [docs/plan.md](docs/plan.md).
 
-**Not ready for use.** Enrollment and sign-in work. The reverse proxy, admin pages and Windows service are not written, and nothing has been audited.
+**Not ready for use.** Enrollment, sign-in and the reverse proxy work. The admin pages and Windows service are not written, and nothing has been audited.
 
-## Try sign-in
+## Try it
 Building needs Rust, Perl, a C compiler and libclang (on Windows also NASM and CMake).
 
 On the gateway machine, with `cloudflared` sending `https://auth.example.com` to `http://127.0.0.1:7000`:
@@ -12,8 +12,13 @@ On the gateway machine, with `cloudflared` sending `https://auth.example.com` to
 ```
 pgp-gateway setup --origin https://auth.example.com    # prints the gateway fingerprint
 pgp-gateway invite alice                               # prints a one-time token
+pgp-gateway add-app wiki --origin https://wiki.example.com --listen 127.0.0.1:7001 --upstream 127.0.0.1:3000
 pgp-gateway run
 ```
+
+Send `https://wiki.example.com` to `http://127.0.0.1:7001` in `cloudflared`. After the user has enrolled, `pgp-gateway grant alice wiki` lets them in and `revoke` takes it away. Restart `run` after `add-app` or `remove-app`.
+
+The application gets `X-Gateway-User` and `X-Gateway-User-Id`. It must listen on loopback only, or people could reach it without the gateway.
 
 On the user's machine:
 
