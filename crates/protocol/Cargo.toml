@@ -5,8 +5,7 @@ edition = "2021"
 rust-version = "1.85"
 publish = false
 
-# Used only by the feasibility test until the protocol code is written.
-[dev-dependencies]
+[dependencies]
 sequoia-openpgp = { version = "2.6", default-features = false, features = ["crypto-openssl"] }
 # Build OpenSSL from source: ML-KEM and ML-DSA need 3.5 or newer.
 openssl-sys = { version = "0.9", features = ["vendored"] }

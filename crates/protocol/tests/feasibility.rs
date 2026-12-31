@@ -7,7 +7,7 @@ use sequoia_openpgp as openpgp;
 
 use openpgp::cert::{CertBuilder, CipherSuite};
 use openpgp::crypto::{Password, SessionKey};
-use openpgp::packet::{Packet, PKESK, SKESK, SEIP};
+use openpgp::packet::{Packet, PKESK, SEIP, SKESK};
 use openpgp::parse::stream::*;
 use openpgp::parse::{PacketParser, Parse};
 use openpgp::policy::{Policy, StandardPolicy};
@@ -181,7 +181,10 @@ fn sign_encrypt_decrypt_verify() -> Result<()> {
         signature: None,
     };
     assert_eq!(open(&mut opener, &policy, &sealed)?, b"the secret");
-    assert_eq!(opener.container, Some((SymmetricAlgorithm::AES256, AEADAlgorithm::GCM)));
+    assert_eq!(
+        opener.container,
+        Some((SymmetricAlgorithm::AES256, AEADAlgorithm::GCM))
+    );
     assert_eq!(opener.kem, Some(PublicKeyAlgorithm::MLKEM1024_X448));
     assert_eq!(
         opener.signature,
