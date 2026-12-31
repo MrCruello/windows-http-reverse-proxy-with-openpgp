@@ -87,3 +87,10 @@ Sequoia supports post-quantum keys with its OpenSSL and RustCrypto backends, not
 - Needs OpenSSL 3.5 or newer for ML-KEM and ML-DSA, so OpenSSL is built from source (`openssl-sys` with `vendored`). `Cargo.lock` records the version.
 - Building needs Perl, a C compiler and libclang; on Windows also NASM.
 - CI runs the test on Linux and Windows.
+
+## Step 3 notes
+- Challenges use anonymous recipients, and an unknown fingerprint gets a challenge to a throwaway key, so the reply does not show who is enrolled.
+- The gateway unlocks its signing key once at startup.
+- Its passphrase is a file beside the database. Step 5 must restrict the folder (or protect the file with Windows DPAPI).
+- Invites are issued with `pgp-gateway invite` until the admin pages exist.
+- Per-app sessions through a one-time code arrive with the proxy in step 4.
