@@ -80,3 +80,10 @@ Sequoia supports post-quantum keys with its OpenSSL and RustCrypto backends, not
 - Signing in needs the CLI on that computer.
 - No native app or API clients, and HTTP/WebSocket only, as in the original.
 - No independent audit.
+
+## Feasibility check results
+`crates/protocol/tests/feasibility.rs` creates v6 ML-DSA-87+Ed448 and ML-KEM-1024+X448 keys with passphrase-protected secrets, then signs (SHA-512), encrypts (AES-256-GCM, SEIPD v2), decrypts and verifies.
+
+- Needs OpenSSL 3.5 or newer for ML-KEM and ML-DSA, so OpenSSL is built from source (`openssl-sys` with `vendored`). `Cargo.lock` records the version.
+- Building needs Perl, a C compiler and libclang; on Windows also NASM.
+- CI runs the test on Linux and Windows.
