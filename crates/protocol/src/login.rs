@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sequoia_openpgp as openpgp;
 
-use openpgp::crypto::{self, Password, SessionKey};
+use openpgp::crypto::{self, KeyPair, Password, SessionKey};
 use openpgp::packet::{PKESK, SKESK};
 use openpgp::parse::stream::*;
 use openpgp::parse::Parse;
@@ -74,10 +74,20 @@ fn check_origin(origin: &str) -> Result<()> {
     Ok(())
 }
 
+/// The gateway's signing key, unlocked once at startup so that unauthenticated
+/// requests do not each pay the passphrase cost.
+pub struct GatewayKey(KeyPair);
+
+impl GatewayKey {
+    pub fn unlock(gateway: &Cert, password: &Password) -> Result<Self> {
+        check_cert(gateway)?;
+        Ok(GatewayKey(signing_keypair(gateway, password)?))
+    }
+}
+
 /// Gateway side. Returns the armored message and what to remember.
 pub fn issue_challenge(
-    gateway: &Cert,
-    password: &Password,
+    gateway: &GatewayKey,
     user: &Cert,
     origin: &str,
     now: SystemTime,
@@ -106,14 +116,18 @@ pub fn issue_challenge(
         .with_policy(&policy, None)
         .alive()
         .revoked(false)
-        .for_transport_encryption();
+        .for_transport_encryption()
+        // Do not name the recipient on the outside of the message, so a
+        // decoy for an unknown user looks like a real challenge.
+        .map(|ka| Recipient::from(ka).set_key_handle(None))
+        .collect::<Result<Vec<_>>>()?;
     let mut sink = Vec::new();
     let message = Armorer::new(Message::new(&mut sink)).build()?;
     let message = Encryptor::for_recipients(message, recipients)
         .symmetric_algo(SymmetricAlgorithm::AES256)
         .aead_algo(AEADAlgorithm::GCM)
         .build()?;
-    let message = Signer::new(message, signing_keypair(gateway, password)?)?
+    let message = Signer::new(message, gateway.0.clone())?
         .hash_algo(HashAlgorithm::SHA512)?
         .add_intended_recipient(user)
         .build()?;

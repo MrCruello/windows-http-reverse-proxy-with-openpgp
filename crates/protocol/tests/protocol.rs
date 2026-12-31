@@ -4,8 +4,8 @@ use std::io::Write;
 use std::time::{Duration, SystemTime};
 
 use pgp_gateway_protocol::{
-    check_public_cert, generate_key, issue_challenge, open_challenge, respond, Response,
-    CHALLENGE_TTL,
+    check_public_cert, generate_key, issue_challenge, open_challenge, respond, GatewayKey,
+    Response, CHALLENGE_TTL,
 };
 use sequoia_openpgp as openpgp;
 
@@ -133,8 +133,7 @@ impl Setup {
 
     fn issue(&self) -> (Vec<u8>, pgp_gateway_protocol::Pending) {
         issue_challenge(
-            &self.gateway,
-            &password(),
+            &GatewayKey::unlock(&self.gateway, &password()).unwrap(),
             &public(&self.user),
             ORIGIN,
             SystemTime::now(),

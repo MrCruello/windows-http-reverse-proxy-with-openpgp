@@ -1,0 +1,15 @@
+[package]
+name = "pgpgw"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+
+[dependencies]
+pgp-gateway-protocol = { path = "../protocol" }
+sequoia-openpgp = { version = "2.6", default-features = false, features = ["crypto-openssl"] }
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+opener = "0.8"
+reqwest = { version = "0.13", features = ["blocking"] }
+rpassword = "7"

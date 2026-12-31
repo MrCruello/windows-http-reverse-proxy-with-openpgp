@@ -1,0 +1,23 @@
+[package]
+name = "pgp-gateway"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+
+[dependencies]
+pgp-gateway-protocol = { path = "../protocol" }
+sequoia-openpgp = { version = "2.6", default-features = false, features = ["crypto-openssl"] }
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+rusqlite = { version = "0.40", features = ["bundled"] }
+sha2 = "0.10"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "time"] }
+
+[dev-dependencies]
+pgpgw = { path = "../cli" }
+reqwest = { version = "0.13", features = ["blocking"] }
+tempfile = "3"
