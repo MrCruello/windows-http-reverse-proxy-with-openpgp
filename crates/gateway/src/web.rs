@@ -18,6 +18,7 @@ use sequoia_openpgp as openpgp;
 use tokio::net::TcpListener;
 
 use crate::auth::Auth;
+use crate::{admin, log};
 
 pub(crate) const PREFIX: &str = "/.pgp-gateway";
 /// `__Host-` makes browsers insist on Secure, Path=/ and no Domain.
@@ -209,6 +210,9 @@ async fn handle(auth: Arc<Auth>, peer: SocketAddr, request: Request<Incoming>) -
             "/finish.js" => reply(StatusCode::OK, "text/javascript", FINISH_JS),
             "/home.js" => reply(StatusCode::OK, "text/javascript", HOME_JS),
             "/authorize" => authorize(&auth, &request)?,
+            "/admin" => reply(StatusCode::OK, "text/html; charset=utf-8", admin::PAGE),
+            "/admin.js" => reply(StatusCode::OK, "text/javascript", admin::SCRIPT),
+            "/api/admin/state" => admin::state(&auth, cookie(&request, COOKIE).as_deref())?,
             "/api/gateway-key" => text(StatusCode::OK, auth.public_key.clone()),
             "/api/me" => match cookie(&request, COOKIE) {
                 Some(token) => match auth.store.session(&token, SystemTime::now())? {
@@ -226,7 +230,8 @@ async fn handle(auth: Arc<Auth>, peer: SocketAddr, request: Request<Incoming>) -
 
     // Browser actions must come from our own page. The CLI sends no Origin.
     let origin = header_str(&request, "origin");
-    let browser_action = matches!(path.as_str(), "/api/redeem" | "/api/logout");
+    let browser_action =
+        matches!(path.as_str(), "/api/redeem" | "/api/logout") || path.starts_with("/api/admin/");
     if origin.is_some_and(|o| o != auth.origin) || (browser_action && origin.is_none()) {
         return Ok(text(StatusCode::FORBIDDEN, "wrong origin"));
     }
@@ -269,16 +274,19 @@ fn post(auth: &Auth, path: &str, body: &[u8], session: Option<String>) -> Result
             with_cookie(text(StatusCode::OK, "signed in"), COOKIE, &token, max_age)
         }),
         "/api/logout" => {
-            if let Some(token) = session {
-                auth.store.end_session(&token)?;
+            if let Some(token) = &session {
+                auth.store.end_session(token)?;
             }
             with_cookie(text(StatusCode::OK, "signed out"), COOKIE, "", 0)
         }
-        _ => return Ok(text(StatusCode::NOT_FOUND, "not found")),
+        _ => match path.strip_prefix("/api/admin/") {
+            Some(action) => return admin::change(auth, action, utf8()?, session.as_deref()),
+            None => return Ok(text(StatusCode::NOT_FOUND, "not found")),
+        },
     };
     // One message for every failure, so nothing is learned from it.
     Ok(outcome.unwrap_or_else(|e| {
-        eprintln!("{path} refused: {e}");
+        log!("{path} refused: {e}");
         text(StatusCode::FORBIDDEN, "refused")
     }))
 }
@@ -296,7 +304,7 @@ pub async fn serve(auth: Arc<Auth>, listener: TcpListener) -> Result<()> {
         let auth = auth.clone();
         async move {
             handle(auth, peer, request).await.unwrap_or_else(|e| {
-                eprintln!("request failed: {e}");
+                log!("request failed: {e}");
                 text(StatusCode::INTERNAL_SERVER_ERROR, "error")
             })
         }
@@ -325,7 +333,7 @@ where
                 .serve_connection(TokioIo::new(stream), service)
                 .with_upgrades();
             if let Err(e) = connection.await {
-                eprintln!("connection error: {e}");
+                log!("connection error: {e}");
             }
         });
     }

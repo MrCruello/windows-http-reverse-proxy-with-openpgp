@@ -18,6 +18,7 @@ use hyper_util::rt::TokioIo;
 use tokio::net::{TcpListener, TcpStream};
 
 use crate::auth::{new_token, Auth, CODE_TTL};
+use crate::log;
 use crate::store::{App, SESSION_MAX};
 use crate::web::{self, cookie, header_str, redirect, text, with_cookie, PREFIX, TIMEOUT};
 
@@ -290,7 +291,7 @@ async fn handle(
         result = forward => match result {
             Ok(response) => response,
             Err(e) => {
-                eprintln!("{}: upstream failed: {e}", app.name);
+                log!("{}: upstream failed: {e}", app.name);
                 return Ok(own(text(StatusCode::BAD_GATEWAY, "application unavailable")));
             }
         },
@@ -335,7 +336,7 @@ pub async fn serve(auth: Arc<Auth>, app: App, listener: TcpListener) -> Result<(
         let (auth, app) = (auth.clone(), app.clone());
         async move {
             handle(auth, app, peer, request).await.unwrap_or_else(|e| {
-                eprintln!("request failed: {e}");
+                log!("request failed: {e}");
                 own(text(StatusCode::INTERNAL_SERVER_ERROR, "error"))
             })
         }

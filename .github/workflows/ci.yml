@@ -26,3 +26,48 @@ jobs:
           Add-Content $env:GITHUB_PATH "C:\Program Files\NASM"
       - run: rustc --version && cargo --version
       - run: cargo test --workspace --locked
+      - name: Build the programs
+        if: runner.os == 'Windows'
+        run: cargo build --release --locked
+      - name: Install the service and sign in to it
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $exe = "target\release\pgp-gateway.exe"
+          $data = "$env:ProgramData\PgpGateway"
+          $output = & $exe setup --origin https://auth.example.test
+          $env:PGPGW_FINGERPRINT = ($output | Select-Object -Last 1).Trim()
+          $env:PGPGW_TOKEN = (& $exe invite ci --admin | Select-Object -Last 1).Trim()
+          & $exe install
+          & $exe start
+
+          $account = (Get-CimInstance Win32_Service -Filter "Name='PgpGateway'").StartName
+          if ($account -ne 'NT SERVICE\PgpGateway') { throw "runs as $account" }
+          cargo test --locked -p pgp-gateway --test service -- --ignored
+
+          $allowed = 'BUILTIN\Administrators', 'NT AUTHORITY\SYSTEM', 'NT SERVICE\PgpGateway'
+          foreach ($path in $data, "$data\gateway.pass", "$data\gateway.db", "$data\gateway.log") {
+            $who = (Get-Acl -LiteralPath $path).Access.IdentityReference.Value
+            $extra = $who | Where-Object { $_ -notin $allowed }
+            if ($extra) { throw "$path is also open to $extra" }
+          }
+          Get-Content "$data\gateway.log"
+          & $exe stop
+          & $exe uninstall
+          if (-not (Test-Path "$data\gateway.db")) { throw "uninstall removed the data" }
+      - name: Checksums
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item target\release\pgp-gateway.exe, target\release\pgpgw.exe dist
+          Get-FileHash dist\*.exe -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash)  $(Split-Path $_.Path -Leaf)" } |
+            Set-Content dist\SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: pgp-gateway-windows
+          path: dist

@@ -14,8 +14,12 @@ http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 rusqlite = { version = "0.40", features = ["bundled"] }
+serde_json = "1"
 sha2 = "0.10"
-tokio = { version = "1", features = ["macros", "io-util", "net", "rt-multi-thread", "signal", "time"] }
+tokio = { version = "1", features = ["macros", "io-util", "net", "rt-multi-thread", "signal", "sync", "time"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-service = "0.8"
 
 [dev-dependencies]
 pgpgw = { path = "../cli" }
