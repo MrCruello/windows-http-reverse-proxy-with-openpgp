@@ -102,3 +102,8 @@ Sequoia supports post-quantum keys with its OpenSSL and RustCrypto backends, not
 - Protected responses get `Cache-Control: no-store`, replacing whatever the application sent.
 - WebSockets must come from the application's own origin. Other cross-site request protection is left to the application.
 - Adding or removing an application needs a restart.
+
+## Step 5 notes
+- The admin page manages users and access and shows the audit log. Applications are added on the command line, because a new one needs a restart.
+- `setup` locks the data folder before writing secrets and refuses an existing folder with content. `install` refuses a folder not owned by Administrators or SYSTEM.
+- The passphrase file is protected by the folder permissions only; DPAPI is not used.

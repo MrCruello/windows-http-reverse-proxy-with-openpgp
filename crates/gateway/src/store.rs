@@ -35,6 +35,14 @@ pub struct App {
     pub upstream: SocketAddr,
 }
 
+/// A user as the admin page shows them.
+#[derive(Debug)]
+pub struct Member {
+    pub name: String,
+    pub admin: bool,
+    pub apps: Vec<String>,
+}
+
 #[derive(Debug)]
 pub struct Invite {
     pub name: String,
@@ -403,6 +411,55 @@ impl Store {
             )?;
         }
         Ok(user)
+    }
+}
+
+impl Store {
+    pub fn is_admin(&self, user: i64) -> Result<bool> {
+        let query = "SELECT admin FROM users WHERE id = ?1";
+        let admin = self
+            .db()
+            .query_row(query, [user], |r| r.get(0))
+            .optional()?;
+        Ok(admin.unwrap_or(false))
+    }
+
+    /// Whether the session began, by signature, after `since`.
+    pub fn signed_in_since(&self, token: &str, since: SystemTime) -> Result<bool> {
+        Ok(self.db().query_row(
+            "SELECT EXISTS (SELECT 1 FROM sessions WHERE token = ?1 AND created > ?2)",
+            params![hash(token), unix(since)],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub fn users(&self) -> Result<Vec<Member>> {
+        let db = self.db();
+        let mut apps = db.prepare(
+            "SELECT apps.name FROM access JOIN apps ON apps.id = access.app
+             WHERE access.user = ?1 ORDER BY apps.name",
+        )?;
+        let mut users = db.prepare("SELECT id, name, admin FROM users ORDER BY name")?;
+        let rows = users.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get(1)?, r.get(2)?)))?;
+        rows.map(|row| {
+            let (id, name, admin) = row?;
+            let names = apps.query_map([id], |r| r.get(0))?;
+            Ok(Member {
+                name,
+                admin,
+                apps: names.collect::<rusqlite::Result<_>>()?,
+            })
+        })
+        .collect()
+    }
+
+    /// Newest first: time, event, detail.
+    pub fn recent_audit(&self, limit: u32) -> Result<Vec<(i64, String, String)>> {
+        let db = self.db();
+        let mut query =
+            db.prepare("SELECT time, event, detail FROM audit ORDER BY rowid DESC LIMIT ?1")?;
+        let rows = query.query_map([limit], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 }
 
