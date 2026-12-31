@@ -320,7 +320,15 @@ where
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
 {
     loop {
-        let (stream, peer) = listener.accept().await?;
+        // Failures such as running out of handles pass; the server must not end.
+        let (stream, peer) = match listener.accept().await {
+            Ok(accepted) => accepted,
+            Err(e) => {
+                log!("accept failed: {e}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
         let handler = handler.clone();
         tokio::spawn(async move {
             let service = service_fn(move |request| {

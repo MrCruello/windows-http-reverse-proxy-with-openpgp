@@ -2,7 +2,7 @@
 
 A reverse proxy for Windows where users sign in with OpenPGP v6 post-quantum keys. Design: [docs/plan.md](docs/plan.md).
 
-**Not audited.** Sign-in, the reverse proxy, the admin page and the Windows service work in tests; it has not been run behind a real Cloudflare Tunnel. To install: [docs/install-windows.md](docs/install-windows.md).
+**Not independently audited** (see [docs/security-review.md](docs/security-review.md)). Sign-in, the reverse proxy, the admin page and the Windows service work in tests; it has not been run behind a real Cloudflare Tunnel. To install: [docs/install-windows.md](docs/install-windows.md).
 
 ## Try it
 Building needs Rust, Perl, a C compiler and libclang (on Windows also NASM and CMake).

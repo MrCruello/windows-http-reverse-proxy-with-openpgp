@@ -2,6 +2,8 @@
 //! last two minutes or less, so a restart only means trying again.
 
 use std::collections::HashMap;
+use std::hash::Hash;
+use std::net::{IpAddr, Ipv6Addr};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -69,6 +71,31 @@ pub struct Auth {
     memory: Mutex<Memory>,
 }
 
+/// One IPv6 customer usually holds a whole /64, so it counts as one client.
+fn client_key(client: &str) -> String {
+    match client.parse() {
+        Ok(IpAddr::V6(address)) => {
+            let network = u128::from(address) & !u128::from(u64::MAX);
+            Ipv6Addr::from(network).to_string()
+        }
+        _ => client.to_string(),
+    }
+}
+
+/// Makes room for one more entry by dropping the oldest. Refusing instead would
+/// let whoever fills the table lock everyone else out.
+fn make_room<K: Clone + Eq + Hash, V>(map: &mut HashMap<K, V>, age: impl Fn(&V) -> Instant) {
+    if map.len() >= MAX_PENDING {
+        let oldest = map
+            .iter()
+            .min_by_key(|(_, v)| age(v))
+            .map(|(k, _)| k.clone());
+        if let Some(oldest) = oldest {
+            map.remove(&oldest);
+        }
+    }
+}
+
 /// 32 random bytes in hex.
 pub fn new_token() -> Result<String> {
     let mut bytes = [0u8; 32];
@@ -120,13 +147,14 @@ impl Auth {
             memory
                 .clients
                 .retain(|_, (start, _)| start.elapsed() < minute);
+            // Forget the counts rather than turn every newcomer away.
             if memory.clients.len() >= 10_000 {
-                return false;
+                memory.clients.clear();
             }
         }
         let entry = memory
             .clients
-            .entry(client.to_string())
+            .entry(client_key(client))
             .or_insert((Instant::now(), 0));
         if entry.0.elapsed() >= minute {
             *entry = (Instant::now(), 0);
@@ -141,9 +169,7 @@ impl Auth {
         memory
             .challenges
             .retain(|_, w| w.since.elapsed() < pgp_gateway_protocol::CHALLENGE_TTL);
-        if memory.challenges.len() >= MAX_PENDING {
-            bail!("too many sign-ins in progress");
-        }
+        make_room(&mut memory.challenges, |w| w.since);
         let waiting = Waiting {
             purpose,
             since: Instant::now(),
@@ -229,9 +255,7 @@ impl Auth {
         let code = new_token()?;
         let mut memory = self.memory.lock().expect("lock");
         memory.app_codes.retain(|_, c| c.since.elapsed() < CODE_TTL);
-        if memory.app_codes.len() >= MAX_PENDING {
-            bail!("too many visits in progress");
-        }
+        make_room(&mut memory.app_codes, |c| c.since);
         let entry = AppCode {
             app,
             user,

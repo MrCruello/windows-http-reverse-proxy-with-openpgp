@@ -37,6 +37,12 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $exe = "target\release\pgp-gateway.exe"
           $data = "$env:ProgramData\PgpGateway"
+          # A folder someone else may have made is not taken over.
+          New-Item -ItemType Directory "$env:RUNNER_TEMP\planted" | Out-Null
+          $PSNativeCommandUseErrorActionPreference = $false
+          & $exe --data "$env:RUNNER_TEMP\planted" setup --origin https://auth.example.test
+          if ($LASTEXITCODE -eq 0) { throw "setup used an existing folder" }
+          $PSNativeCommandUseErrorActionPreference = $true
           $output = & $exe setup --origin https://auth.example.test
           $env:PGPGW_FINGERPRINT = ($output | Select-Object -Last 1).Trim()
           $env:PGPGW_TOKEN = (& $exe invite ci --admin | Select-Object -Last 1).Trim()
