@@ -349,3 +349,27 @@ fn an_application_that_is_down_gives_bad_gateway() {
     let app = w.open_app(&w.sign_in_cookie());
     assert_eq!(w.get("/", &app).status(), 502);
 }
+
+#[test]
+fn another_site_cannot_make_the_browser_change_things() {
+    let w = world(upstream());
+    let cookie = w.open_app(&w.sign_in_cookie());
+    let post = |headers: &[(&str, &str)]| {
+        let mut request = http()
+            .post(format!("http://{}/delete", w.app))
+            .header("host", APP_HOST)
+            .header("cookie", &cookie);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        request.send().unwrap().status().as_u16()
+    };
+    // Applications on neighbouring names are "same site", so cookies go along.
+    assert_eq!(post(&[("origin", "https://other.example.test")]), 403);
+    assert_eq!(post(&[("origin", "null")]), 403);
+
+    assert_eq!(post(&[("origin", APP)]), 200);
+    assert_eq!(post(&[]), 200, "not sent by a browser");
+    let own = [("origin", "null"), ("sec-fetch-site", "same-origin")];
+    assert_eq!(post(&own), 200, "a page that hides its referrer");
+}

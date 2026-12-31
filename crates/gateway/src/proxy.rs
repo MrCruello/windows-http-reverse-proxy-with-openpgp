@@ -240,6 +240,15 @@ async fn handle(
         return Ok(own(sign_in(&auth, &app, &request)?));
     };
 
+    // SameSite=Lax still sends the cookie from neighbouring names, such as
+    // another protected application. Browsers send Origin with such requests.
+    if ![Method::GET, Method::HEAD, Method::OPTIONS].contains(request.method())
+        && header_str(&request, "origin").is_some_and(|o| o != app.origin)
+        && header_str(&request, "sec-fetch-site") != Some("same-origin")
+    {
+        return Ok(own(text(StatusCode::FORBIDDEN, "wrong origin")));
+    }
+
     let websocket = is_websocket(&request);
     // Browsers always send Origin on a WebSocket. Without this check a page on a
     // neighbouring domain could open one with the visitor's cookie.

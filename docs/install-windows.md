@@ -24,6 +24,8 @@ In an **elevated** PowerShell, in the folder with `pgp-gateway.exe`:
 
 Applications must listen on `127.0.0.1` only, or people can reach them without signing in.
 
+**Do not let untrusted people log on to this machine.** Any program on it can connect to an application directly and claim to be any user, or connect to the gateway and get around its rate limit.
+
 ## Cloudflare Tunnel
 Install `cloudflared` on the same machine, create a tunnel, and give each address its own port:
 

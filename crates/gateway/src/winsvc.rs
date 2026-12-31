@@ -59,18 +59,19 @@ fn is_empty(folder: &Path) -> Result<bool> {
 
 /// Creates the data folder for administrators and SYSTEM only, before any
 /// secret is written into it. Ordinary users can create folders under
-/// ProgramData, so one that already has content is not trusted.
+/// ProgramData and would keep control of one they made, so the folder has to be
+/// new.
 pub fn secure_new_folder(folder: &Path) -> Result<()> {
-    if let Ok(found) = std::fs::symlink_metadata(folder) {
-        // Junctions count as links here.
-        if found.file_type().is_symlink() || !found.is_dir() || !is_empty(folder)? {
-            bail!(
-                "{} already exists. If it is not from this program, delete it and run setup again",
-                folder.display()
-            );
-        }
+    if let Some(parent) = folder.parent() {
+        std::fs::create_dir_all(parent)?;
     }
-    std::fs::create_dir_all(folder)?;
+    // Fails if it exists, including as a link.
+    std::fs::create_dir(folder).with_context(|| {
+        format!(
+            "cannot create {}; if it exists and is not from this program, delete it",
+            folder.display()
+        )
+    })?;
     icacls(folder, &["/setowner", ADMINISTRATORS])?;
     // Drop anything set explicitly, then inheritance, then grant.
     icacls(folder, &["/reset"])?;
