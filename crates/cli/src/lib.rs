@@ -161,3 +161,16 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     options.open(path)?.write_all(bytes)?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    /// reqwest takes its key exchange order from rustls's default provider.
+    #[test]
+    fn tls_offers_the_post_quantum_hybrid_first() {
+        let provider = rustls::crypto::aws_lc_rs::default_provider();
+        assert_eq!(
+            provider.kx_groups[0].name(),
+            rustls::NamedGroup::X25519MLKEM768
+        );
+    }
+}
