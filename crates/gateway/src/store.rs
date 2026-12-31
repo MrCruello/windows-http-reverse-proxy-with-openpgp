@@ -1,5 +1,6 @@
 //! SQLite storage. Invite and session tokens are stored only as hashes.
 
+use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -19,6 +20,19 @@ pub struct User {
     pub id: i64,
     pub name: String,
     pub cert: Vec<u8>,
+}
+
+/// A protected application.
+#[derive(Clone, Debug)]
+pub struct App {
+    pub id: i64,
+    pub name: String,
+    /// Public address, `https://host[:port]`.
+    pub origin: String,
+    /// Loopback address the gateway serves it on.
+    pub listen: SocketAddr,
+    /// Where the application itself listens, also loopback.
+    pub upstream: SocketAddr,
 }
 
 #[derive(Debug)]
@@ -65,6 +79,21 @@ impl Store {
                  token BLOB PRIMARY KEY,
                  user INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                  created INTEGER NOT NULL, seen INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS apps (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 name TEXT NOT NULL UNIQUE,
+                 origin TEXT NOT NULL UNIQUE,
+                 listen TEXT NOT NULL UNIQUE,
+                 upstream TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS access (
+                 user INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                 app INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE,
+                 PRIMARY KEY (user, app));
+             -- Ends with the sign-in session it was created from.
+             CREATE TABLE IF NOT EXISTS app_sessions (
+                 token BLOB PRIMARY KEY,
+                 app INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE,
+                 parent BLOB NOT NULL REFERENCES sessions(token) ON DELETE CASCADE);
              CREATE TABLE IF NOT EXISTS audit (
                  time INTEGER NOT NULL, event TEXT NOT NULL, detail TEXT NOT NULL);",
         )?;
@@ -184,34 +213,196 @@ impl Store {
         Ok(())
     }
 
-    /// The signed-in user's name, if the session is still good.
-    pub fn session(&self, token: &str, now: SystemTime) -> Result<Option<String>> {
+    /// The signed-in user's id and name, if the session is still good.
+    pub fn session(&self, token: &str, now: SystemTime) -> Result<Option<(i64, String)>> {
         let db = self.db();
         db.execute(
             "DELETE FROM sessions WHERE seen <= ?1 OR created <= ?2",
             params![unix(now - SESSION_IDLE), unix(now - SESSION_MAX)],
         )?;
-        let name = db
+        let user = db
             .query_row(
-                "SELECT users.name FROM sessions JOIN users ON users.id = sessions.user
+                "SELECT users.id, users.name FROM sessions JOIN users ON users.id = sessions.user
                  WHERE sessions.token = ?1",
                 [hash(token)],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        if name.is_some() {
+        if user.is_some() {
             db.execute(
                 "UPDATE sessions SET seen = ?2 WHERE token = ?1",
                 params![hash(token), unix(now)],
             )?;
         }
-        Ok(name)
+        Ok(user)
     }
 
     pub fn end_session(&self, token: &str) -> Result<()> {
         self.db()
             .execute("DELETE FROM sessions WHERE token = ?1", [hash(token)])?;
         Ok(())
+    }
+}
+
+impl Store {
+    pub fn add_app(
+        &self,
+        name: &str,
+        origin: &str,
+        listen: SocketAddr,
+        upstream: SocketAddr,
+    ) -> Result<()> {
+        check_name(name)?;
+        // Plain HTTP to the application must not leave this computer.
+        if !listen.ip().is_loopback() || !upstream.ip().is_loopback() {
+            bail!("listen and upstream addresses must be loopback addresses");
+        }
+        // Cookies ignore ports, so every site needs its own host name.
+        let host_name = |o: &str| {
+            let host = o.trim_start_matches("https://");
+            host.split(':').next().unwrap_or(host).to_ascii_lowercase()
+        };
+        let auth = self.setting("origin")?.unwrap_or_default();
+        let mut taken = vec![host_name(&String::from_utf8(auth)?)];
+        taken.extend(self.apps()?.iter().map(|a| host_name(&a.origin)));
+        if taken.contains(&host_name(origin)) {
+            bail!("that host name is already in use");
+        }
+        self.db().execute(
+            "INSERT INTO apps (name, origin, listen, upstream) VALUES (?1, ?2, ?3, ?4)",
+            params![name, origin, listen.to_string(), upstream.to_string()],
+        )?;
+        Ok(())
+    }
+
+    pub fn apps(&self) -> Result<Vec<App>> {
+        let db = self.db();
+        let mut query = db.prepare("SELECT id, name, origin, listen, upstream FROM apps")?;
+        let rows = query.query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (id, name, origin, listen, upstream) = row?;
+            Ok(App {
+                id,
+                name,
+                origin,
+                listen: listen.parse()?,
+                upstream: upstream.parse()?,
+            })
+        })
+        .collect()
+    }
+
+    pub fn remove_app(&self, name: &str) -> Result<bool> {
+        let removed = self
+            .db()
+            .execute("DELETE FROM apps WHERE name = ?1", [name])?;
+        Ok(removed > 0)
+    }
+
+    pub fn grant(&self, user: &str, app: &str) -> Result<()> {
+        let added = self.db().execute(
+            "INSERT OR IGNORE INTO access
+             SELECT users.id, apps.id FROM users, apps WHERE users.name = ?1 AND apps.name = ?2",
+            [user, app],
+        )?;
+        if added == 0 && !self.has_access_by_name(user, app)? {
+            bail!("no such user or application");
+        }
+        Ok(())
+    }
+
+    fn has_access_by_name(&self, user: &str, app: &str) -> Result<bool> {
+        Ok(self.db().query_row(
+            "SELECT EXISTS (SELECT 1 FROM access
+             JOIN users ON users.id = access.user JOIN apps ON apps.id = access.app
+             WHERE users.name = ?1 AND apps.name = ?2)",
+            [user, app],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Takes access away and ends the user's sessions for that application.
+    pub fn revoke(&self, user: &str, app: &str) -> Result<bool> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        tx.execute(
+            "DELETE FROM app_sessions
+             WHERE app = (SELECT id FROM apps WHERE name = ?2) AND parent IN
+                 (SELECT token FROM sessions JOIN users ON users.id = sessions.user
+                  WHERE users.name = ?1)",
+            [user, app],
+        )?;
+        let removed = tx.execute(
+            "DELETE FROM access WHERE user = (SELECT id FROM users WHERE name = ?1)
+             AND app = (SELECT id FROM apps WHERE name = ?2)",
+            [user, app],
+        )?;
+        tx.commit()?;
+        Ok(removed > 0)
+    }
+
+    pub fn has_access(&self, user: i64, app: i64) -> Result<bool> {
+        Ok(self.db().query_row(
+            "SELECT EXISTS (SELECT 1 FROM access WHERE user = ?1 AND app = ?2)",
+            [user, app],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub fn add_app_session(&self, token: &str, app: i64, parent: &str) -> Result<()> {
+        // Fails if the sign-in session has ended meanwhile.
+        self.db().execute(
+            "INSERT INTO app_sessions VALUES (?1, ?2, ?3)",
+            params![hash(token), app, hash(parent)],
+        )?;
+        Ok(())
+    }
+
+    /// The user behind an application session, checking session, user,
+    /// application and access together. `touch` counts it as use, which keeps
+    /// the sign-in session from going idle.
+    pub fn app_session(
+        &self,
+        token: &str,
+        app: i64,
+        now: SystemTime,
+        touch: bool,
+    ) -> Result<Option<(i64, String)>> {
+        let db = self.db();
+        let user: Option<(i64, String)> = db
+            .query_row(
+                "SELECT users.id, users.name FROM app_sessions
+                 JOIN sessions ON sessions.token = app_sessions.parent
+                 JOIN users ON users.id = sessions.user
+                 JOIN access ON access.user = users.id AND access.app = app_sessions.app
+                 WHERE app_sessions.token = ?1 AND app_sessions.app = ?2
+                   AND sessions.seen > ?3 AND sessions.created > ?4",
+                params![
+                    hash(token),
+                    app,
+                    unix(now - SESSION_IDLE),
+                    unix(now - SESSION_MAX)
+                ],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if touch && user.is_some() {
+            // At most one write a minute for a busy session.
+            db.execute(
+                "UPDATE sessions SET seen = ?2 WHERE seen < ?3 AND token =
+                     (SELECT parent FROM app_sessions WHERE token = ?1)",
+                params![hash(token), unix(now), unix(now - Duration::from_secs(60))],
+            )?;
+        }
+        Ok(user)
     }
 }
 

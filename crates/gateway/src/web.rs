@@ -1,31 +1,37 @@
 //! The sign-in port. It listens on loopback only; `cloudflared` is in front.
 
 use std::convert::Infallible;
+use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use anyhow::{bail, Result};
 use http_body_util::{BodyExt, Full, Limited};
-use hyper::body::{Bytes, Incoming};
+use hyper::body::{Body, Bytes, Incoming};
 use hyper::header::{self, HeaderValue};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
+use sequoia_openpgp as openpgp;
 use tokio::net::TcpListener;
 
 use crate::auth::Auth;
 
-const PREFIX: &str = "/.pgp-gateway";
+pub(crate) const PREFIX: &str = "/.pgp-gateway";
 /// `__Host-` makes browsers insist on Secure, Path=/ and no Domain.
 const COOKIE: &str = "__Host-pgpgw";
 const MAX_BODY: usize = 64 * 1024;
-const TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(10);
 
-type Reply = Response<Full<Bytes>>;
+pub(crate) type Reply = Response<Full<Bytes>>;
 
-fn reply(status: StatusCode, content_type: &'static str, body: impl Into<Bytes>) -> Reply {
+pub(crate) fn reply(
+    status: StatusCode,
+    content_type: &'static str,
+    body: impl Into<Bytes>,
+) -> Reply {
     let mut response = Response::new(Full::new(body.into()));
     *response.status_mut() = status;
     let headers = response.headers_mut();
@@ -47,7 +53,7 @@ fn reply(status: StatusCode, content_type: &'static str, body: impl Into<Bytes>)
     response
 }
 
-fn text(status: StatusCode, body: impl Into<Bytes>) -> Reply {
+pub(crate) fn text(status: StatusCode, body: impl Into<Bytes>) -> Reply {
     reply(status, "text/plain; charset=utf-8", body)
 }
 
@@ -98,7 +104,7 @@ const button = document.getElementById("action");
 })();
 "#;
 
-fn session_token(request: &Request<Incoming>) -> Option<String> {
+pub(crate) fn cookie(request: &Request<Incoming>, wanted: &str) -> Option<String> {
     request
         .headers()
         .get_all(header::COOKIE)
@@ -106,21 +112,80 @@ fn session_token(request: &Request<Incoming>) -> Option<String> {
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(';'))
         .filter_map(|pair| pair.trim().split_once('='))
-        .find(|(name, _)| *name == COOKIE)
+        .find(|(name, _)| *name == wanted)
         .map(|(_, value)| value.to_string())
 }
 
-fn with_cookie(mut response: Reply, value: &str, max_age: u64) -> Result<Reply> {
+pub(crate) fn with_cookie<B>(
+    mut response: Response<B>,
+    name: &str,
+    value: &str,
+    max_age: u64,
+) -> Result<Response<B>> {
     let cookie =
-        format!("{COOKIE}={value}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age={max_age}");
+        format!("{name}={value}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age={max_age}");
     response
         .headers_mut()
-        .insert(header::SET_COOKIE, cookie.parse()?);
+        .append(header::SET_COOKIE, cookie.parse()?);
     Ok(response)
 }
 
-fn header_str<'a>(request: &'a Request<Incoming>, name: &str) -> Option<&'a str> {
+pub(crate) fn header_str<'a>(request: &'a Request<Incoming>, name: &str) -> Option<&'a str> {
     request.headers().get(name)?.to_str().ok()
+}
+
+/// Sends a signed-in visitor back to an application with a one-time code.
+fn authorize(auth: &Auth, request: &Request<Incoming>) -> Result<Reply> {
+    let query = request.uri().query().unwrap_or("");
+    let param = |name: &str| {
+        query
+            .split('&')
+            .filter_map(|p| p.split_once('='))
+            .find(|(k, _)| *k == name)
+            .map(|(_, v)| v)
+    };
+    let (Some(app), Some(state), Some(path)) = (param("app"), param("state"), param("path")) else {
+        return Ok(text(StatusCode::BAD_REQUEST, "bad request"));
+    };
+    let path = String::from_utf8(openpgp::fmt::hex::decode(path)?)?;
+    let token = cookie(request, COOKIE).unwrap_or_default();
+    let Some((user, _)) = auth.store.session(&token, SystemTime::now())? else {
+        let message = format!(
+            "Not signed in. Run: pgpgw login {}\nThen open the application again.",
+            auth.origin
+        );
+        return Ok(text(StatusCode::UNAUTHORIZED, message));
+    };
+    // The redirect target comes from the database, never from the request.
+    let app = auth.store.apps()?.into_iter().find(|a| a.name == app);
+    let Some(app) = app else {
+        return Ok(text(StatusCode::NOT_FOUND, "no such application"));
+    };
+    if !auth.store.has_access(user, app.id)? || !is_token(state) || !is_local_path(&path) {
+        return Ok(text(StatusCode::FORBIDDEN, "no access"));
+    }
+    let code = auth.app_code(app.id, user, &token, state, &path)?;
+    redirect(&format!("{}{PREFIX}/callback?code={code}", app.origin))
+}
+
+pub(crate) fn redirect(location: &str) -> Result<Reply> {
+    let mut response = text(StatusCode::FOUND, "");
+    response
+        .headers_mut()
+        .insert(header::LOCATION, location.parse()?);
+    Ok(response)
+}
+
+pub(crate) fn is_token(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// A path on the same site: `//host` and backslashes would leave it.
+pub(crate) fn is_local_path(path: &str) -> bool {
+    path.starts_with('/')
+        && !path.starts_with("//")
+        && path.len() <= 2048
+        && !path.chars().any(|c| c == '\\' || c.is_control())
 }
 
 async fn handle(auth: Arc<Auth>, peer: SocketAddr, request: Request<Incoming>) -> Result<Reply> {
@@ -143,10 +208,11 @@ async fn handle(auth: Arc<Auth>, peer: SocketAddr, request: Request<Incoming>) -
             "/finish" => page("Finish signing in", "finish.js"),
             "/finish.js" => reply(StatusCode::OK, "text/javascript", FINISH_JS),
             "/home.js" => reply(StatusCode::OK, "text/javascript", HOME_JS),
+            "/authorize" => authorize(&auth, &request)?,
             "/api/gateway-key" => text(StatusCode::OK, auth.public_key.clone()),
-            "/api/me" => match session_token(&request) {
+            "/api/me" => match cookie(&request, COOKIE) {
                 Some(token) => match auth.store.session(&token, SystemTime::now())? {
-                    Some(name) => text(StatusCode::OK, name),
+                    Some((_, name)) => text(StatusCode::OK, name),
                     None => text(StatusCode::UNAUTHORIZED, "not signed in"),
                 },
                 None => text(StatusCode::UNAUTHORIZED, "not signed in"),
@@ -170,7 +236,7 @@ async fn handle(auth: Arc<Auth>, peer: SocketAddr, request: Request<Incoming>) -
     if !auth.allow(&client) {
         return Ok(text(StatusCode::TOO_MANY_REQUESTS, "slow down"));
     }
-    let token = session_token(&request);
+    let token = cookie(&request, COOKIE);
     let body = Limited::new(request.into_body(), MAX_BODY);
     let body = match tokio::time::timeout(TIMEOUT, body.collect()).await {
         Ok(Ok(collected)) => collected.to_bytes(),
@@ -200,13 +266,13 @@ fn post(auth: &Auth, path: &str, body: &[u8], session: Option<String>) -> Result
         },
         "/api/redeem" => auth.redeem_code(utf8()?).and_then(|token| {
             let max_age = crate::store::SESSION_MAX.as_secs();
-            with_cookie(text(StatusCode::OK, "signed in"), &token, max_age)
+            with_cookie(text(StatusCode::OK, "signed in"), COOKIE, &token, max_age)
         }),
         "/api/logout" => {
             if let Some(token) = session {
                 auth.store.end_session(&token)?;
             }
-            with_cookie(text(StatusCode::OK, "signed out"), "", 0)
+            with_cookie(text(StatusCode::OK, "signed out"), COOKIE, "", 0)
         }
         _ => return Ok(text(StatusCode::NOT_FOUND, "not found")),
     };
@@ -226,24 +292,38 @@ pub async fn bind(address: SocketAddr) -> Result<TcpListener> {
 }
 
 pub async fn serve(auth: Arc<Auth>, listener: TcpListener) -> Result<()> {
+    accept(listener, move |peer, request| {
+        let auth = auth.clone();
+        async move {
+            handle(auth, peer, request).await.unwrap_or_else(|e| {
+                eprintln!("request failed: {e}");
+                text(StatusCode::INTERNAL_SERVER_ERROR, "error")
+            })
+        }
+    })
+    .await
+}
+
+pub(crate) async fn accept<H, F, B>(listener: TcpListener, handler: H) -> Result<()>
+where
+    H: Fn(SocketAddr, Request<Incoming>) -> F + Clone + Send + 'static,
+    F: Future<Output = Response<B>> + Send + 'static,
+    B: Body<Data = Bytes> + Send + 'static,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
     loop {
         let (stream, peer) = listener.accept().await?;
-        let auth = auth.clone();
+        let handler = handler.clone();
         tokio::spawn(async move {
             let service = service_fn(move |request| {
-                let auth = auth.clone();
-                async move {
-                    let response = handle(auth, peer, request).await.unwrap_or_else(|e| {
-                        eprintln!("request failed: {e}");
-                        text(StatusCode::INTERNAL_SERVER_ERROR, "error")
-                    });
-                    Ok::<_, Infallible>(response)
-                }
+                let response = handler(peer, request);
+                async move { Ok::<_, Infallible>(response.await) }
             });
             let connection = http1::Builder::new()
                 .timer(TokioTimer::new())
                 .header_read_timeout(TIMEOUT)
-                .serve_connection(TokioIo::new(stream), service);
+                .serve_connection(TokioIo::new(stream), service)
+                .with_upgrades();
             if let Err(e) = connection.await {
                 eprintln!("connection error: {e}");
             }

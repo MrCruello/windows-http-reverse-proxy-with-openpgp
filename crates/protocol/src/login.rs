@@ -65,7 +65,8 @@ fn signed_bytes(origin: &str, id: &[u8; 16], secret: &[u8; 32]) -> Vec<u8> {
     .into_bytes()
 }
 
-fn check_origin(origin: &str) -> Result<()> {
+/// Accepts `https://host[:port]` and nothing else.
+pub fn check_origin(origin: &str) -> Result<()> {
     let host = origin.strip_prefix("https://").unwrap_or("");
     let ok = |c: char| c.is_ascii_alphanumeric() || ".-:[]".contains(c);
     if host.is_empty() || !host.chars().all(ok) {

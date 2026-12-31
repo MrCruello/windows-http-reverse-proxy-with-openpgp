@@ -94,3 +94,11 @@ Sequoia supports post-quantum keys with its OpenSSL and RustCrypto backends, not
 - Its passphrase is a file beside the database. Step 5 must restrict the folder (or protect the file with Windows DPAPI).
 - Invites are issued with `pgp-gateway invite` until the admin pages exist.
 - Per-app sessions through a one-time code arrive with the proxy in step 4.
+
+## Step 4 notes
+- Application and upstream addresses must be loopback: the hop to the application is plain HTTP.
+- Application sessions end with the sign-in session they came from; using an application keeps it from going idle.
+- Revoking access closes open responses and WebSockets within about 2 seconds.
+- Protected responses get `Cache-Control: no-store`, replacing whatever the application sent.
+- WebSockets must come from the application's own origin. Other cross-site request protection is left to the application.
+- Adding or removing an application needs a restart.
